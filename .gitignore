@@ -1,0 +1,22 @@
+# Build output — produced by build.ps1, published as release assets instead
+dist/*.exe
+dist/netfix.manifest.json
+dist/*.exe.old
+dist/*.exe.new
+cmd/setup/payload/*
+!cmd/setup/payload/README.txt
+
+# Local runtime data and early manual-test leftovers
+data/
+e2e/a/
+e2e/b/
+e2e/*.out
+*.log
+
+# Editor / tool state
+.freebuff/
+.vscode/
+.idea/
+
+# Never commit signing keys (they live in %USERPROFILE%\.netfix anyway)
+*.key
