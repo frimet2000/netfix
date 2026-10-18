@@ -6,6 +6,7 @@
 package install
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -19,6 +20,8 @@ import (
 	"golang.org/x/sys/windows"
 	"golang.org/x/sys/windows/svc"
 	"golang.org/x/sys/windows/svc/mgr"
+
+	"netfix/internal/wexec"
 )
 
 const (
@@ -28,7 +31,10 @@ const (
 )
 
 // Firewall rules opened for the agent channel and LAN discovery.
-var firewallRules = []struct{ Name, Proto string; Port int }{
+var firewallRules = []struct {
+	Name, Proto string
+	Port        int
+}{
 	{"NetFix Agent Port", "TCP", 47654},
 	{"NetFix Discovery", "UDP", 47655},
 }
@@ -279,14 +285,14 @@ $rules += Get-NetFirewallPortFilter -ErrorAction SilentlyContinue | Where-Object
 $block = $rules | Where-Object { $_ -and $_.Action -eq 'Block' -and $_.Direction -eq 'Inbound' } | Sort-Object Name -Unique
 $block | Remove-NetFirewallRule -ErrorAction SilentlyContinue
 @($block).Count`, strings.ReplaceAll(exe, "'", "''"))
-	cmd := exec.Command("powershell.exe", "-NoProfile", "-NonInteractive", "-Command", "-")
-	cmd.Stdin = strings.NewReader(script)
-	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true, CreationFlags: windows.CREATE_NO_WINDOW}
-	out, err := cmd.Output()
+	res, err := wexec.PS(context.Background(), script, 60*time.Second)
 	if err != nil {
 		return 0, err
 	}
+	if !res.OK() {
+		return 0, fmt.Errorf("firewall query failed: %s", res.Stderr)
+	}
 	n := 0
-	fmt.Sscanf(strings.TrimSpace(string(out)), "%d", &n)
+	fmt.Sscanf(strings.TrimSpace(res.Stdout), "%d", &n)
 	return n, nil
 }

@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"time"
@@ -41,13 +42,18 @@ func PSEnv(ctx context.Context, script string, timeout time.Duration, env []stri
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
-	// Each flag must be its own argv entry, and the script goes in as
-	// -EncodedCommand (UTF-16LE base64) so quotes, $ and braces survive
-	// Windows command-line parsing untouched. UTF-8 output keeps Hebrew
-	// adapter/share names intact.
-	enc := base64Encode("try{[Console]::OutputEncoding=[Text.Encoding]::UTF8}catch{}; " + script)
+	// The script runs from a temporary .ps1 file (-File), not as a
+	// base64 -EncodedCommand: same robustness against command-line quoting,
+	// but transparent — encoded hidden PowerShell is what malware does, and
+	// antivirus heuristics treat it that way. Secrets travel in env vars,
+	// never in the file. UTF-8 output keeps Hebrew adapter/share names intact.
+	file, cleanup, err := scriptFile(script)
+	if err != nil {
+		return Result{Cmd: script, ExitCode: -1, Stderr: err.Error()}, err
+	}
+	defer cleanup()
 	cmd := exec.CommandContext(ctx, powershell,
-		"-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-EncodedCommand", enc)
+		"-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", file)
 	cmd.SysProcAttr = hideWindow()
 	if len(env) > 0 {
 		cmd.Env = append(os.Environ(), env...)
@@ -57,7 +63,7 @@ func PSEnv(ctx context.Context, script string, timeout time.Duration, env []stri
 	cmd.Stderr = &errb
 
 	start := time.Now()
-	err := cmd.Run()
+	err = cmd.Run()
 	res := Result{
 		Cmd:      script,
 		Stdout:   strings.TrimSpace(out.String()),
@@ -149,16 +155,33 @@ func RunElevated(ctx context.Context, script string, timeout time.Duration) (Res
 	if IsAdmin() {
 		return PS(ctx, script, timeout)
 	}
-	enc := base64Encode(script)
-	res, err := PS(ctx,
-		"Start-Process powershell -Verb RunAs -ArgumentList '-NoProfile','-NonInteractive','-EncodedCommand','"+enc+"' -Wait",
+	file, cleanup, err := scriptFile(script)
+	if err != nil {
+		return Result{ExitCode: -1}, err
+	}
+	defer cleanup()
+	return PS(ctx,
+		"Start-Process powershell -Verb RunAs -Wait -ArgumentList '-NoProfile','-NonInteractive','-ExecutionPolicy','Bypass','-File','"+
+			strings.ReplaceAll(file, "'", "''")+"'",
 		timeout)
-	return res, err
 }
 
-func base64Encode(s string) string {
-	utf16 := utf16LE(s)
-	return stdBase64(utf16)
+// scriptFile writes script to a private temporary .ps1 (UTF-8 with BOM, so
+// Windows PowerShell 5.1 reads non-ASCII text correctly) and returns its
+// path and a cleanup function.
+func scriptFile(script string) (string, func(), error) {
+	dir, err := os.MkdirTemp("", "netfix-ps-")
+	if err != nil {
+		return "", func() {}, err
+	}
+	cleanup := func() { _ = os.RemoveAll(dir) }
+	body := "\ufefftry{[Console]::OutputEncoding=[Text.Encoding]::UTF8}catch{}\r\n" + script + "\r\n"
+	p := filepath.Join(dir, "netfix.ps1")
+	if err := os.WriteFile(p, []byte(body), 0o600); err != nil {
+		cleanup()
+		return "", func() {}, err
+	}
+	return p, cleanup, nil
 }
 
 // HideFromDesktop returns whether this process was launched without a console
