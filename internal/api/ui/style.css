@@ -415,6 +415,15 @@ dialog::backdrop{background:rgba(5,7,8,.65);backdrop-filter:blur(3px)}
 .dr-id h3{font-family:var(--display);font-size:19px;font-weight:700;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .dr-id span{font-size:12px;color:var(--fg-faint)}
 .dr-close{padding:7px}
+.dr-fix{display:flex;flex-direction:column;gap:10px;padding:12px 18px;border-bottom:1px solid var(--line)}
+.dr-fix .btn{justify-content:center}
+.dr-fix .btn svg{width:16px;height:16px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
+.dr-fixst{display:flex;align-items:center;gap:10px;font-size:12.5px;color:var(--fg-dim);padding:9px 12px;border-radius:10px;background:var(--bg-2);border:1px solid var(--line)}
+.dr-fixst.ok{color:var(--ok);border-color:rgba(91,227,160,.35);background:rgba(91,227,160,.06)}
+.dr-fixst.bad{color:var(--crit);border-color:rgba(255,95,90,.35);background:rgba(255,95,90,.06)}
+.dr-fixst .spin{border-color:rgba(56,214,255,.25);border-top-color:var(--accent);flex:none}
+.dr-fixst .bar{flex:1;height:4px;border-radius:4px;background:var(--panel-3);overflow:hidden}
+.dr-fixst .bar i{display:block;height:100%;background:var(--accent);transition:width .4s}
 .dr-meta{padding:10px 18px;font-size:12px;color:var(--fg-faint);border-bottom:1px solid var(--line);display:flex;gap:8px;align-items:center;flex-wrap:wrap}
 .dr-meta .src{padding:1px 8px;border-radius:99px;border:1px solid var(--line-2);color:var(--fg-dim)}
 .dr-body{flex:1;overflow:auto;padding:12px;display:flex;flex-direction:column;gap:8px}

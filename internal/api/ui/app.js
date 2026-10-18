@@ -78,6 +78,12 @@ const STR = {
     acctOK: "Ready", acctWait: "Pending", acctNA: "No NetFix",
     acctChannel: (on) => on ? "NetFix channel: encrypted" : "NetFix channel: not encrypted yet",
     fShare: "Sharing",
+    fixAccess: "Fix access", fixAccessAll: "Fix access (all computers)",
+    fixing: (step) => `Fixing access… ${step}`,
+    fixAuto: "This computer looked blocked — fixing access automatically.",
+    fixOK: "Access fixed — folders reloaded.",
+    fixBad: (why) => `Not fully fixed: ${why}`,
+    fixBusy: "Another repair is running — wait for it to finish.",
   },
   he: {
     tagline: "שיקום שיתוף קבצים ב-Workgroup",
@@ -152,6 +158,12 @@ const STR = {
     acctOK: "מוכן", acctWait: "ממתין", acctNA: "ללא NetFix",
     acctChannel: (on) => on ? "ערוץ NetFix: מוצפן" : "ערוץ NetFix: עדיין לא מוצפן",
     fShare: "שיתוף",
+    fixAccess: "תקן גישה", fixAccessAll: "תקן גישה (כל המחשבים)",
+    fixing: (step) => `מתקן גישה… ${step}`,
+    fixAuto: "המחשב נראה חסום — מתקן גישה אוטומטית.",
+    fixOK: "הגישה תוקנה — התיקיות נטענו מחדש.",
+    fixBad: (why) => `לא תוקן עד הסוף: ${why}`,
+    fixBusy: "תיקון אחר כבר פועל — המתינו לסיומו.",
   },
 };
 
@@ -375,6 +387,7 @@ function renderMachines(machines) {
 /* ───── pipeline ───── */
 function renderPipeline(p) {
   lastPipeline = p;
+  trackFix(p);
   const sec = $("pipeline");
   if (!p || !p.started) { sec.hidden = true; return; }
   sec.hidden = false;
@@ -560,9 +573,15 @@ function esc(s) {
 /* ───── shared folders drawer ───── */
 let drawerIP = null, drawerData = null;
 
+let fixIP = null, fixStart = 0, fixAutoTried = {};
+
 function openShares(ip) {
   if (!ip) return;
+  const switching = drawerIP !== ip;
   drawerIP = ip; drawerData = null;
+  if (switching && fixIP !== ip) { $("drFixSt").hidden = true; }
+  const self = lastState && lastState.self && lastState.self.ip === ip;
+  $("drFix").querySelector("span").textContent = t(self ? "fixAccessAll" : "fixAccess");
   const m = (lastState && (lastState.machines || []).find((x) => x.ip === ip)) || {};
   $("drTitle").textContent = m.name || ip;
   $("drSub").textContent = "\\\\" + ip;
@@ -572,7 +591,7 @@ function openShares(ip) {
   $("drClose").focus();
   fetch("/api/shares?ip=" + encodeURIComponent(ip))
     .then((r) => (r.ok ? r.json() : r.text().then((x) => { throw new Error(x); })))
-    .then((d) => { if (drawerIP === ip) { drawerData = d; renderDrawer(); } })
+    .then((d) => { if (drawerIP === ip) { drawerData = d; renderDrawer(); maybeAutoFix(ip, d); } })
     .catch((e) => { if (drawerIP === ip) $("drBody").innerHTML = `<div class="dr-error">${esc(e.message)}</div>`; });
 }
 
@@ -604,6 +623,67 @@ function renderDrawer() {
   $("drBody").innerHTML = html;
 }
 
+// Clicking a computer that is blocked (or whose folders cannot be read)
+// starts the repair by itself — once per computer per page load.
+function maybeAutoFix(ip, d) {
+  const m = lastState && (lastState.machines || []).find((x) => x.ip === ip);
+  if (!m || m.isSelf || fixAutoTried[ip] || fixIP) return;
+  const st = machineState(m);
+  const blocked = st === "crit" || st === "off" || !!tx(d.error);
+  if (!blocked) return;
+  fixAutoTried[ip] = true;
+  fixAccess(ip, true);
+}
+
+async function fixAccess(ip, auto) {
+  if (lastPipeline && lastPipeline.running) { showFix("bad", t("fixBusy")); return; }
+  const self = lastState && lastState.self && lastState.self.ip === ip;
+  fixIP = ip;
+  fixStart = Date.now() - 1500; // ignore the previous, already finished run
+  $("drFix").disabled = true;
+  showFix("run", auto ? t("fixAuto") : t("fixing", ""));
+  try { await post("/api/connect", self ? {} : { targetIp: ip }); }
+  catch (e) { fixIP = null; $("drFix").disabled = false; showFix("bad", t("fixBad", e.message)); }
+}
+
+function showFix(kind, text, pct) {
+  const el = $("drFixSt");
+  el.hidden = false;
+  el.className = "dr-fixst" + (kind === "ok" ? " ok" : kind === "bad" ? " bad" : "");
+  el.innerHTML = (kind === "run" ? '<i class="spin"></i>' : kind === "ok" ? ICON.ok : ICON.bad) +
+    `<span>${esc(text)}</span>` + (kind === "run" && pct != null ? `<span class="bar"><i style="width:${pct}%"></i></span>` : "");
+  const svg = el.querySelector("svg");
+  if (svg) { svg.style.width = "18px"; svg.style.height = "18px"; svg.style.flex = "none"; svg.style.fill = "none"; svg.style.stroke = "currentColor"; svg.style.strokeWidth = "2.2"; }
+}
+
+// Follows the repair pipeline (SSE) while the panel waits on it.
+function trackFix(p) {
+  if (!fixIP || !p || !p.started || p.started < fixStart) return;
+  const self = lastState && lastState.self && lastState.self.ip === fixIP;
+  if (!self && p.target && p.target !== fixIP) return;
+  const steps = p.steps || [];
+  if (p.running) {
+    const cur = steps.find((s) => s.status === "running");
+    const done = steps.filter((s) => s.status === "done" || s.status === "failed").length;
+    showFix("run", t("fixing", cur ? tx(cur.title) : ""), Math.round((100 * done) / (steps.length || 9)));
+    return;
+  }
+  if (!p.done) return;
+  const ip = fixIP;
+  fixIP = null;
+  $("drFix").disabled = false;
+  if (p.verified) showFix("ok", t("fixOK"));
+  else showFix("bad", t("fixBad", tx(p.summary) || "—"));
+  if (drawerIP === ip) openSharesReload(ip);
+}
+
+function openSharesReload(ip) {
+  fetch("/api/shares?ip=" + encodeURIComponent(ip))
+    .then((r) => r.json())
+    .then((d) => { if (drawerIP === ip) { drawerData = d; renderDrawer(); } })
+    .catch(() => {});
+}
+
 function closeDrawer() {
   $("drawer").hidden = true; $("scrim").hidden = true; drawerIP = null;
 }
@@ -625,6 +705,7 @@ $("scrim").addEventListener("click", closeDrawer);
 document.addEventListener("keydown", (e) => { if (e.key === "Escape" && !$("drawer").hidden) closeDrawer(); });
 $("drAdmin").addEventListener("change", renderDrawer);
 $("drOpenRoot").addEventListener("click", () => openInExplorer(""));
+$("drFix").addEventListener("click", () => { if (drawerIP) fixAccess(drawerIP, false); });
 $("drBody").addEventListener("click", (e) => {
   const b = e.target.closest("[data-open]");
   if (b) openInExplorer(b.dataset.open);

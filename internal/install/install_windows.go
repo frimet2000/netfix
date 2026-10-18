@@ -17,16 +17,14 @@ import (
 	"unsafe"
 
 	"golang.org/x/sys/windows"
-	"golang.org/x/sys/windows/registry"
 	"golang.org/x/sys/windows/svc"
 	"golang.org/x/sys/windows/svc/mgr"
 )
 
 const (
 	ServiceName  = "NetFixAgent"
-	DisplayName  = "NetFix Workgroup"
+	DisplayName  = "NetFix"
 	uninstallKey = `SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\NetFix`
-	shortcutName = "NetFix.url"
 )
 
 // Firewall rules opened for the agent channel and LAN discovery.
@@ -237,70 +235,6 @@ func CloseFirewall() {
 }
 
 // ---- Apps & Features entry ----
-
-// RegisterUninstall writes the Settings → Apps entry, including a quiet
-// uninstall string for RMM/GPO tools.
-func RegisterUninstall(exe, version string) error {
-	k, _, err := registry.CreateKey(registry.LOCAL_MACHINE, uninstallKey, registry.ALL_ACCESS)
-	if err != nil {
-		return err
-	}
-	defer k.Close()
-	q := windows.EscapeArg(exe)
-	vals := map[string]string{
-		"DisplayName":          DisplayName,
-		"DisplayVersion":       version,
-		"Publisher":            "NetFix",
-		"DisplayIcon":          exe,
-		"InstallLocation":      filepath.Dir(exe),
-		"UninstallString":      q + " -uninstall",
-		"QuietUninstallString": q + " -uninstall -silent",
-	}
-	for n, v := range vals {
-		if err := k.SetStringValue(n, v); err != nil {
-			return err
-		}
-	}
-	_ = k.SetDWordValue("NoModify", 1)
-	_ = k.SetDWordValue("NoRepair", 1)
-	if fi, err := os.Stat(exe); err == nil {
-		_ = k.SetDWordValue("EstimatedSize", uint32(fi.Size()/1024))
-	}
-	return nil
-}
-
-// UnregisterUninstall removes the Apps & Features entry.
-func UnregisterUninstall() {
-	_ = registry.DeleteKey(registry.LOCAL_MACHINE, uninstallKey)
-}
-
-// ---- shortcuts ----
-
-func shortcutPaths() []string {
-	var out []string
-	for _, id := range []*windows.KNOWNFOLDERID{windows.FOLDERID_CommonPrograms, windows.FOLDERID_PublicDesktop} {
-		if dir, err := windows.KnownFolderPath(id, 0); err == nil {
-			out = append(out, filepath.Join(dir, shortcutName))
-		}
-	}
-	return out
-}
-
-// CreateShortcuts drops Start-menu and desktop shortcuts that open the
-// control-room UI for every user on the machine.
-func CreateShortcuts(uiURL, icon string) {
-	body := "[InternetShortcut]\r\nURL=" + uiURL + "\r\nIconFile=" + icon + "\r\nIconIndex=0\r\n"
-	for _, p := range shortcutPaths() {
-		_ = os.WriteFile(p, []byte(body), 0o644)
-	}
-}
-
-// RemoveShortcuts deletes the shortcuts created by CreateShortcuts.
-func RemoveShortcuts() {
-	for _, p := range shortcutPaths() {
-		_ = os.Remove(p)
-	}
-}
 
 // ScheduleDirRemoval deletes dir a few seconds after this process exits — a
 // running exe cannot delete its own folder.

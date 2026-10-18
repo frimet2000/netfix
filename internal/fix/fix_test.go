@@ -19,7 +19,7 @@ func TestAllExpectedFixesRegistered(t *testing.T) {
 		"reg:guest", "reg:smb1-off", "service:LanmanServer", "service:LanmanWorkstation",
 		"service:fdPHost", "service:FDResPub", "service:restart-server",
 		"hosts:sync", "dns:flush", "netbios:flush",
-		"smb:enable-smb2", "reg:client-sign-req", "workgroup:set",
+		"smb:enable-smb2", "reg:client-sign-req", "workgroup:set", "discovery:republish", "net:prefer-lan",
 	} {
 		if !known[id] {
 			t.Errorf("fix %q not registered", id)

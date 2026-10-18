@@ -24,6 +24,7 @@ import (
 	"netfix/internal/shares"
 	"netfix/internal/smbprobe"
 	"netfix/internal/update"
+	"netfix/internal/wsd"
 )
 
 // MachineState is everything the UI shows about one computer.
@@ -108,6 +109,10 @@ func (a *Agent) handleRPC(ctx context.Context, method string, params json.RawMes
 		return a.rpcAccountApply(ctx, params)
 	case "account.remove":
 		return a.rpcAccountRemove(ctx)
+	case "wsd.probe":
+		pctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+		defer cancel()
+		return wsd.Probe(pctx, a.selfIP(), 3*time.Second)
 	case "shares.list":
 		return shares.List(ctx, "")
 	case "update.info":

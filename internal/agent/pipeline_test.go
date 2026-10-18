@@ -30,9 +30,10 @@ func TestCollectFixIDs(t *testing.T) {
 		}
 	}
 
+	// Security hardening is never relaxed automatically.
 	got = collectFixIDs(nil, smbprobe.Result{Reachable: true, Class: "ok", SigningRequired: true})
-	if len(got) != 1 || got[0] != "reg:sign-req" {
-		t.Fatalf("signing required: got %v", got)
+	if len(got) != 0 {
+		t.Fatalf("signing required must not trigger a fix: got %v", got)
 	}
 
 	// Every ID the pipeline can produce must exist in the fix registry.

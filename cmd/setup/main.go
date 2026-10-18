@@ -208,6 +208,11 @@ func doInstall(o Options) error {
 		logf("copied %s %s (%d bytes)", exe, config.Version, len(payload))
 	}
 
+	icon, err := install.WriteIcon(dir)
+	if err != nil {
+		logf("warning: icon: %v", err)
+	}
+
 	cfgPath := filepath.Join(dataDir(), "config.json")
 	cfg, err := config.Load(cfgPath)
 	if err != nil {
@@ -235,7 +240,10 @@ func doInstall(o Options) error {
 	}
 
 	url := fmt.Sprintf("http://127.0.0.1:%d/", cfg.UIPort)
-	install.CreateShortcuts(url, exe)
+	// Like Chrome: "NetFix" in Start → All apps and on the desktop.
+	if err := install.CreateShortcuts(url, icon, true); err != nil {
+		logf("warning: %v", err)
+	}
 
 	if !waitHTTP(url+"api/state", 30*time.Second) {
 		return fail(5, "the NetFix agent did not answer on %s", url)

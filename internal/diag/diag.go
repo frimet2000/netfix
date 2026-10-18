@@ -78,6 +78,7 @@ func (r *Runner) RunFull(ctx context.Context) Snapshot {
 	r.checkFirewall(ctx, &snap)
 	r.checkSMBRegistry(ctx, &snap)
 	r.checkSMBConfig(ctx, &snap)
+	r.checkAdapters(ctx, &snap)
 	r.checkAccounts(ctx, &snap)
 	r.checkLocalSMB(ctx, &snap)
 	r.checkDNS(ctx, &snap)
@@ -219,18 +220,16 @@ func (r *Runner) checkServices(ctx context.Context, s *Snapshot) {
 	}
 }
 
+// Firewall rule groups by resource ID: the display names ("Network
+// Discovery", "File and Printer Sharing") are translated on non-English
+// Windows, the IDs are not.
+const (
+	GroupFileSharing = "@FirewallAPI.dll,-28502"
+	GroupDiscovery   = "@FirewallAPI.dll,-32752"
+)
+
 // checkFirewall: outbound/inbound rules for SMB and discovery.
 func (r *Runner) checkFirewall(ctx context.Context, s *Snapshot) {
-	var rows []struct {
-		DisplayGroup string
-		Enabled      string
-	}
-	_ = wexec.PSJSON(ctx,
-		"Get-NetFirewallRule -ErrorAction SilentlyContinue | "+
-			"Where-Object { $_.DisplayGroup -in @('File and Printer Sharing','Network Discovery') -or $_.DisplayName -like 'NetFix*' } | "+
-			"Select-Object DisplayName,DisplayGroup,@{n='Enabled';e={$_.Enabled.ToString()}},Profile,Direction | ConvertTo-Json -Compress",
-		25*time.Second, &rows)
-
 	var m []struct {
 		DisplayName string
 		Enabled     string
@@ -238,7 +237,7 @@ func (r *Runner) checkFirewall(ctx context.Context, s *Snapshot) {
 	}
 	// Re-query structured for group-level state we care about.
 	_ = wexec.PSJSON(ctx,
-		"Get-NetFirewallRule -DisplayGroup 'File and Printer Sharing' -ErrorAction SilentlyContinue | Select-Object DisplayName,@{n='Enabled';e={$_.Enabled.ToString()}},@{n='Profile';e={$_.Profile.ToString()}} | ConvertTo-Json -Compress",
+		"Get-NetFirewallRule -Group '"+GroupFileSharing+"' -Direction Inbound -ErrorAction SilentlyContinue | Select-Object DisplayName,@{n='Enabled';e={$_.Enabled.ToString()}},@{n='Profile';e={$_.Profile.ToString()}} | ConvertTo-Json -Compress",
 		25*time.Second, &m)
 
 	enabledIn := false
@@ -264,7 +263,7 @@ func (r *Runner) checkFirewall(ctx context.Context, s *Snapshot) {
 		Profile string
 	}
 	_ = wexec.PSJSON(ctx,
-		"Get-NetFirewallRule -DisplayGroup 'Network Discovery' -Direction Inbound -ErrorAction SilentlyContinue | Select-Object @{n='Enabled';e={$_.Enabled.ToString()}},@{n='Profile';e={$_.Profile.ToString()}} | ConvertTo-Json -Compress",
+		"Get-NetFirewallRule -Group '"+GroupDiscovery+"' -Direction Inbound -ErrorAction SilentlyContinue | Select-Object @{n='Enabled';e={$_.Enabled.ToString()}},@{n='Profile';e={$_.Profile.ToString()}} | ConvertTo-Json -Compress",
 		25*time.Second, &nd)
 	if len(nd) > 0 && !anyRuleEnabledForPrivate(nd) {
 		addIssue(s, Issue{
@@ -325,12 +324,14 @@ func (r *Runner) checkSMBRegistry(ctx context.Context, s *Snapshot) {
 		if fv, isNum := v.(float64); isNum && fv == 1 {
 			addIssue(s, Issue{
 				ID: "reg:sign-req", Machine: s.Machine, Source: "local",
-				Title:    i18n.T("The server requires SMB signing", "השרת דורש חתימת SMB"),
-				Detail:   i18n.T("A security hardening switched on by a recent update makes older computers and NAS devices get refused on shared folders.", "הקשחת אבטחה שהופעלה בעדכון גורמת למחשבים ישנים ולמכשירי NAS לקבל סירוב בגישה לתיקיות משותפות."),
-				Severity: Critical,
+				Title: i18n.T("The server requires SMB signing", "השרת דורש חתימת SMB"),
+				Detail: i18n.T("Fine between Windows computers — they all sign. Only very old PCs and some NAS/printers cannot connect. NetFix leaves this protection on.",
+					"תקין בין מחשבי Windows — כולם חותמים. רק מחשבים ישנים מאוד וחלק ממכשירי NAS/מדפסות לא יצליחו להתחבר. NetFix משאיר את ההגנה הזו פעילה."),
+				Severity: InfoS,
 				Evidence: "HKLM\\...\\LanmanServer\\Parameters\\RequireSecuritySignature = 1",
-				Fixes:    []string{"reg:sign-req"},
-				AutoFix:  true,
+				// Security hardening: reported, never switched off automatically.
+				Fixes:   []string{},
+				AutoFix: false,
 			})
 		}
 	}
@@ -499,12 +500,13 @@ func (r *Runner) checkSMBConfig(ctx context.Context, s *Snapshot) {
 	if c.ClientSign != nil && *c.ClientSign {
 		addIssue(s, Issue{
 			ID: "reg:client-sign-req", Machine: s.Machine, Source: "local",
-			Title:    i18n.T("The sharing client requires SMB signing (Windows 11 24H2 default)", "לקוח השיתוף דורש חתימת SMB (ברירת מחדל ב-Windows 11 24H2)"),
-			Detail:   i18n.T("Older PCs, NAS boxes and printers that do not sign will show on the network, but their folders will not open.", "מחשבים ישנים, NAS ומדפסות שלא חותמים יופיעו ברשת, אבל פתיחת התיקייה תיכשל."),
-			Severity: Warn,
+			Title: i18n.T("The sharing client requires SMB signing (Windows 11 24H2 default)", "לקוח השיתוף דורש חתימת SMB (ברירת מחדל ב-Windows 11 24H2)"),
+			Detail: i18n.T("Fine with Windows computers. Older NAS boxes and printers that cannot sign will show on the network but not open. NetFix leaves this protection on.",
+				"תקין מול מחשבי Windows. מכשירי NAS ומדפסות ישנים שלא חותמים יופיעו ברשת אבל לא ייפתחו. NetFix משאיר את ההגנה הזו פעילה."),
+			Severity: InfoS,
 			Evidence: "SmbClient RequireSecuritySignature = True",
-			Fixes:    []string{"reg:client-sign-req"},
-			AutoFix:  true,
+			Fixes:    []string{},
+			AutoFix:  false,
 		})
 	}
 }
@@ -535,6 +537,41 @@ func (r *Runner) checkAccounts(ctx context.Context, s *Snapshot) {
 		Severity: Warn,
 		Evidence: "Users: " + strings.Join(names, ", "),
 		Fixes:    []string{},
+	})
+}
+
+// AdapterScript finds the LAN adapter (the one carrying the default route)
+// and the other connected adapters whose priority (metric) is equal or
+// better. Shared with the repair so both judge the same way.
+const AdapterScript = `$gw = Get-NetRoute -DestinationPrefix '0.0.0.0/0' -AddressFamily IPv4 -ErrorAction SilentlyContinue | Sort-Object { $_.RouteMetric + (Get-NetIPInterface -InterfaceIndex $_.InterfaceIndex -AddressFamily IPv4).InterfaceMetric } | Select-Object -First 1
+$lan = if ($gw) { Get-NetIPInterface -InterfaceIndex $gw.InterfaceIndex -AddressFamily IPv4 } else { $null }
+$others = @(); if ($lan) { $others = @(Get-NetIPInterface -AddressFamily IPv4 -ConnectionState Connected | Where-Object { $_.InterfaceIndex -ne $lan.InterfaceIndex -and $_.InterfaceAlias -notlike 'Loopback*' -and $_.InterfaceMetric -le $lan.InterfaceMetric }) }`
+
+// checkAdapters: virtual adapters (VirtualBox, VMware, Hyper-V, VPN) with the
+// same or better priority than the real network make Windows send its
+// network announcements out the wrong adapter — the computer then works by
+// name but is missing under "Network" on the other computers.
+func (r *Runner) checkAdapters(ctx context.Context, s *Snapshot) {
+	var out struct {
+		Lan    string   `json:"lan"`
+		Metric int      `json:"metric"`
+		Others []string `json:"others"`
+	}
+	if err := wexec.PSJSON(ctx, AdapterScript+`
+[pscustomobject]@{ lan = $lan.InterfaceAlias; metric = [int]$lan.InterfaceMetric; others = @($others | ForEach-Object { $_.InterfaceAlias + ' (' + $_.InterfaceMetric + ')' }) } | ConvertTo-Json -Compress`,
+		25*time.Second, &out); err != nil || out.Lan == "" || len(out.Others) == 0 {
+		return
+	}
+	addIssue(s, Issue{
+		ID: "net:adapter-priority", Machine: s.Machine, Source: "local",
+		Title: i18n.T("Virtual network adapters compete with the real network",
+			"מתאמי רשת וירטואליים מתחרים ברשת האמיתית"),
+		Detail: i18n.T("Adapters such as VirtualBox, VMware, Hyper-V or a VPN have the same or higher priority as the real network, so Windows may announce this computer on the wrong one. It then opens by name but is missing under \"Network\" on the other computers.",
+			"מתאמים כמו VirtualBox,‏ VMware,‏ Hyper-V או VPN מקבלים עדיפות שווה או גבוהה מהרשת האמיתית, ולכן Windows עלול להכריז על המחשב במתאם הלא נכון. המחשב נפתח לפי שם, אבל לא מופיע ב\"רשת\" של המחשבים האחרים."),
+		Severity: Warn,
+		Evidence: fmt.Sprintf("%s (%d) vs %s", out.Lan, out.Metric, strings.Join(out.Others, ", ")),
+		Fixes:    []string{"net:prefer-lan", "discovery:republish"},
+		AutoFix:  true,
 	})
 }
 

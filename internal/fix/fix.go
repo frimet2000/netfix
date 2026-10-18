@@ -7,6 +7,7 @@ package fix
 import (
 	"context"
 	"fmt"
+	"netfix/internal/diag"
 	"netfix/internal/i18n"
 	"os"
 	"path/filepath"
@@ -173,7 +174,8 @@ func init() {
 		"profile = Private")
 
 	ps(i18n.T("Enable file sharing & discovery firewall rules", "הפעלת כללי חומת אש לשיתוף קבצים וגילוי"), "fw:smb",
-		"Enable-NetFirewallRule -DisplayGroup 'File and Printer Sharing'; Enable-NetFirewallRule -DisplayGroup 'Network Discovery'; 'firewall groups enabled'",
+		// Group IDs, not display names: those are translated on non-English Windows.
+		"Enable-NetFirewallRule -Group '@FirewallAPI.dll,-28502'; Enable-NetFirewallRule -Group '@FirewallAPI.dll,-32752'; 'firewall groups enabled'",
 		"firewall rules enabled")
 
 	// The signature-ed knob: the actual post-update breakage for \\share paths.
@@ -332,6 +334,31 @@ func init() {
 			return strings.TrimSpace(res.Stdout), nil
 		},
 	})
+
+	// Give the real LAN adapter clear priority over virtual ones; only the
+	// metric changes, nothing is disabled. Reversible in adapter settings.
+	ps(i18n.T("Give the real network priority over virtual adapters", "מתן עדיפות לרשת האמיתית על פני מתאמים וירטואליים"), "net:prefer-lan",
+		diag.AdapterScript+`
+if (-not $lan) { throw 'no network with a default gateway' }
+$min = ($others | Measure-Object -Property InterfaceMetric -Minimum).Minimum
+if ($null -ne $min) {
+  $m = [Math]::Max(1, [Math]::Min(5, [int]$min - 5))
+  Set-NetIPInterface -InterfaceIndex $lan.InterfaceIndex -AddressFamily IPv4 -InterfaceMetric $m
+  "$($lan.InterfaceAlias): metric $($lan.InterfaceMetric) -> $m"
+} else { 'already preferred' }`,
+		"lan preferred")
+
+	// Windows announces a computer on the network (WS-Discovery) when the
+	// publication service starts. If it started while the network was still
+	// "Public", the computer stays invisible under "Network" until restarted.
+	ps(i18n.T("Re-announce this computer on the network", "הכרזה מחדש על המחשב ברשת"), "discovery:republish",
+		"foreach($n in 'fdPHost','FDResPub','SSDPSRV'){ Set-Service -Name $n -StartupType Automatic -ErrorAction SilentlyContinue }; "+
+			"Restart-Service -Name fdPHost -Force -ErrorAction SilentlyContinue; Start-Service -Name fdPHost -ErrorAction SilentlyContinue; "+
+			"Restart-Service -Name FDResPub -Force -ErrorAction SilentlyContinue; Start-Service -Name FDResPub -ErrorAction SilentlyContinue; "+
+			"Start-Sleep -Seconds 2; "+
+			"$down = @(Get-Service fdPHost,FDResPub | Where-Object { $_.Status -ne 'Running' }); "+
+			"if ($down.Count) { throw ('not running: ' + (($down | ForEach-Object Name) -join ', ')) }; 'discovery re-announced'",
+		"discovery republished")
 
 	ps(i18n.T("Flush DNS cache", "ריענון מטמון DNS"), "dns:flush",
 		"ipconfig /flushdns | Out-Null; 'dns flushed'",

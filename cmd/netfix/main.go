@@ -173,6 +173,11 @@ func runAgent(ctx context.Context, cfg *config.Config, dir string) {
 				lg.Warn("main", "firewall rules: %v", err)
 			}
 			if exe, err := os.Executable(); err == nil {
+				// After an automatic update: current version in Installed
+				// apps, icon and Start-menu shortcut up to date.
+				if err := install.RefreshBranding(exe, config.Version, fmt.Sprintf("http://127.0.0.1:%d/", cfg.UIPort)); err != nil {
+					lg.Warn("main", "refreshing app entry/shortcuts: %v", err)
+				}
 				if n, err := install.RemoveBlockRules(exe); err != nil {
 					lg.Warn("main", "checking firewall block rules: %v", err)
 				} else if n > 0 {

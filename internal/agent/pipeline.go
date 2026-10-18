@@ -16,6 +16,7 @@ import (
 	"netfix/internal/fix"
 	"netfix/internal/i18n"
 	"netfix/internal/smbprobe"
+	"netfix/internal/wsd"
 )
 
 type pipeCtxKey int
@@ -67,6 +68,7 @@ func pipelineSteps() []PipelineStep {
 		step("fix-local", "Repair this computer", "תיקון המחשב הזה"),
 		step("fix-remote", "Repair the other computer", "תיקון המחשב השני"),
 		step("hosts", "Sync name resolution", "סנכרון פתרון שמות"),
+		step("visible", "Visible in Windows' Network view", "מופיע ב\"רשת\" של Windows"),
 		step("verify", "Verify the path", "אימות סופי של הנתיב"),
 	}
 }
@@ -239,7 +241,7 @@ func (a *Agent) runPipeline(ctx context.Context, targetIP string) {
 	// 6. Fix local issues (union of issues found by local diag + failures in
 	// the probes above).
 	a.setStep("fix-local", "running", noText)
-	localFixIDs := collectFixIDs(localIssues, inbound)
+	localFixIDs := append(collectFixIDs(localIssues, inbound), "discovery:republish")
 	if len(localFixIDs) == 0 {
 		a.setStep("fix-local", "done", i18n.T("Nothing to repair here", "אין מה לתקן כאן"))
 	} else {
@@ -254,7 +256,7 @@ func (a *Agent) runPipeline(ctx context.Context, targetIP string) {
 		a.setStep("fix-remote", "failed", i18n.T("No NetFix channel — run again when it is back", "אין ערוץ תקשור — הפעל שוב כשיחזור"))
 	} else {
 		// The far side's server is what our outbound probe hit.
-		remoteIDs := collectFixIDs(remoteIssues, probeOut)
+		remoteIDs := append(collectFixIDs(remoteIssues, probeOut), "discovery:republish")
 		if len(remoteIDs) == 0 {
 			a.setStep("fix-remote", "done", i18n.T("Nothing to repair there", "אין מה לתקן שם"))
 		} else {
@@ -300,7 +302,11 @@ func (a *Agent) runPipeline(ctx context.Context, targetIP string) {
 		a.setStep("hosts", fixStatus([]fix.Result{hostsSelf}), hostsSelf.Message)
 	}
 
-	// 9. Final verification: re-probe after fixes.
+	// 9. Visibility: can each computer see the other under "Network"?
+	// Asked of the far side, because a computer may not answer its own probe.
+	a.checkVisibility(ctx, cl, targetIP)
+
+	// 10. Final verification: re-probe after fixes.
 	a.setStep("verify", "running", noText)
 	time.Sleep(1500 * time.Millisecond) // let services settle
 	final := smbprobe.Probe(ctx, net.JoinHostPort(targetIP, "445"), 3*time.Second)
@@ -402,9 +408,8 @@ func collectFixIDs(issues []diag.Issue, probe smbprobe.Result) []string {
 		maybe("service:LanmanServer")
 		maybe("dns:flush")
 	}
-	if probe.SigningRequired {
-		maybe("reg:sign-req")
-	}
+	// A signing requirement is not relaxed automatically: every Windows peer
+	// signs, so it is never what blocks two NetFix computers.
 	return out
 }
 
@@ -472,4 +477,66 @@ func (a *Agent) dialPeer(ctx context.Context, ip, port string) (peerClient, erro
 func MarshalFixArgs(v any) json.RawMessage {
 	b, _ := json.Marshal(v)
 	return b
+}
+
+// checkVisibility runs the WS-Discovery probe that Windows' Network view
+// uses, on both sides. If one side cannot see the other, both re-announce
+// once and are probed again.
+func (a *Agent) checkVisibility(ctx context.Context, cl peerClient, targetIP string) {
+	a.setStep("visible", "running", noText)
+	if cl == nil {
+		a.setStep("visible", "failed", i18n.T("No NetFix channel", "אין ערוץ תקשור"))
+		return
+	}
+	probe := func() (seesUs, weSee bool) {
+		time.Sleep(3 * time.Second) // let fresh announcements settle
+		pctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+		defer cancel()
+		var theirs []wsd.Computer
+		if err := cl.call(pctx, "wsd.probe", nil, &theirs); err == nil {
+			seesUs = wsdHas(theirs, a.selfIP())
+		}
+		mine, _ := wsd.Probe(pctx, a.selfIP(), 3*time.Second)
+		weSee = wsdHas(mine, targetIP)
+		return
+	}
+	seesUs, weSee := probe()
+	if !seesUs || !weSee {
+		a.Lg.Info("pipe", "network view: other side sees this PC=%v, this PC sees it=%v — re-announcing", seesUs, weSee)
+		args := fix.Args{}
+		if !seesUs {
+			a.addFixResults([]fix.Result{fix.Run(ctx, "discovery:republish", args)})
+		}
+		if !weSee {
+			rctx, cancel := context.WithTimeout(ctx, 60*time.Second)
+			var rr []fix.Result
+			if err := cl.call(rctx, "fix.run", map[string]any{"ids": []string{"discovery:republish"}, "args": args}, &rr); err == nil {
+				a.addFixResults(rr)
+			}
+			cancel()
+		}
+		seesUs, weSee = probe()
+	}
+	switch {
+	case seesUs && weSee:
+		a.setStep("visible", "done", i18n.T("Both computers appear under \"Computer\" in the Network view",
+			"שני המחשבים מופיעים תחת \"מחשב\" בתצוגת הרשת"))
+	case !seesUs:
+		a.setStep("visible", "failed", i18n.T(
+			"The other computer does not see this one in its Network view — opening \\\\"+a.Cfg.NodeName+" by name still works",
+			"המחשב השני לא רואה את המחשב הזה בתצוגת הרשת — פתיחה לפי שם \\\\"+a.Cfg.NodeName+" עדיין עובדת"))
+	default:
+		a.setStep("visible", "failed", i18n.T(
+			"This computer does not see the other one in its Network view — opening it by name still works",
+			"המחשב הזה לא רואה את המחשב השני בתצוגת הרשת — פתיחה לפי שם עדיין עובדת"))
+	}
+}
+
+func wsdHas(list []wsd.Computer, ip string) bool {
+	for _, c := range list {
+		if c.IP == ip {
+			return true
+		}
+	}
+	return false
 }
