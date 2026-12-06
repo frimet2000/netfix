@@ -168,7 +168,8 @@ const STR = {
 };
 
 let lang = "en";
-try { const s = localStorage.getItem("netfix.lang"); if (s === "he" || s === "en") lang = s; } catch (_) {}
+// English is the default; the key is versioned so older stored "he" choices reset once.
+try { const s = localStorage.getItem("netfix.lang.v2"); if (s === "he" || s === "en") lang = s; } catch (_) {}
 
 function t(key, ...args) {
   const v = STR[lang][key] ?? STR.en[key] ?? key;
@@ -835,7 +836,7 @@ $("peerSubmit").addEventListener("click", async (ev) => {
 });
 document.querySelectorAll(".lang button").forEach((b) => b.addEventListener("click", () => {
   lang = b.dataset.lang;
-  try { localStorage.setItem("netfix.lang", lang); } catch (_) {}
+  try { localStorage.setItem("netfix.lang.v2", lang); } catch (_) {}
   applyLang();
 }));
 document.querySelectorAll("#issueFilters .chip").forEach((c) => c.addEventListener("click", () => {
