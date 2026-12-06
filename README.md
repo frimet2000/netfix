@@ -13,7 +13,7 @@
 > folders on another one in the same workgroup. NetFix finds out why and fixes it —
 > **on both computers at once**, even when SMB itself is the thing that's broken.
 
-![NetFix UI](docs/ui-screenshot.png)
+![NetFix UI](docs/ui-screenshot-en.png)
 
 ## What it fixes
 
