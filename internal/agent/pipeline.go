@@ -54,7 +54,7 @@ func (a *Agent) addFixResults(rs []fix.Result) {
 	a.Bus.Publish("pipeline", snap)
 }
 
-// pipelineSteps is the fixed 9-step plan shown in the UI.
+// pipelineSteps is the fixed plan shown in the UI.
 func pipelineSteps() []PipelineStep {
 	step := func(key, en, he string) PipelineStep {
 		return PipelineStep{Key: key, Title: i18n.T(en, he), Status: "pending"}
@@ -69,6 +69,7 @@ func pipelineSteps() []PipelineStep {
 		step("fix-remote", "Repair the other computer", "תיקון המחשב השני"),
 		step("hosts", "Sync name resolution", "סנכרון פתרון שמות"),
 		step("visible", "Visible in Windows' Network view", "מופיע ב\"רשת\" של Windows"),
+		step("account", "Sharing account (no password prompt)", "חשבון שיתוף (בלי בקשת סיסמה)"),
 		step("verify", "Verify the path", "אימות סופי של הנתיב"),
 	}
 }
@@ -306,7 +307,17 @@ func (a *Agent) runPipeline(ctx context.Context, targetIP string) {
 	// Asked of the far side, because a computer may not answer its own probe.
 	a.checkVisibility(ctx, cl, targetIP)
 
-	// 10. Final verification: re-probe after fixes.
+	// 10. Sharing account: folders open without a password prompt (also for
+	// Microsoft-account / PIN sign-ins). Runs after every step that uses cl:
+	// the first setup pairs the channel, which re-dials pooled connections.
+	a.setStep("account", "running", noText)
+	if ok, detail := a.RepairAccount(ctx, targetIP, cl != nil); ok {
+		a.setStep("account", "done", detail)
+	} else {
+		a.setStep("account", "failed", detail)
+	}
+
+	// 11. Final verification: re-probe after fixes.
 	a.setStep("verify", "running", noText)
 	time.Sleep(1500 * time.Millisecond) // let services settle
 	final := smbprobe.Probe(ctx, net.JoinHostPort(targetIP, "445"), 3*time.Second)

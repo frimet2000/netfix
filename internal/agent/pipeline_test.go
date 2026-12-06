@@ -64,3 +64,26 @@ func TestWorkgroupMismatch(t *testing.T) {
 		t.Fatal("invalid local workgroup name must not be propagated")
 	}
 }
+
+// The sharing-account step must come after every step that uses the pooled
+// peer connection: its first run pairs the channel, which drops that
+// connection. Only "verify" (a plain SMB probe) may follow it.
+func TestAccountStepOrder(t *testing.T) {
+	steps := pipelineSteps()
+	idx := map[string]int{}
+	for i, s := range steps {
+		idx[s.Key] = i
+	}
+	acc, ok := idx["account"]
+	if !ok {
+		t.Fatal("repair pipeline has no sharing-account step")
+	}
+	for _, k := range []string{"reach", "remote-diag", "probe-a", "fix-remote", "hosts", "visible"} {
+		if idx[k] > acc {
+			t.Errorf("step %s runs after the account step", k)
+		}
+	}
+	if steps[len(steps)-1].Key != "verify" || acc != len(steps)-2 {
+		t.Errorf("account must be the step right before verify, got index %d of %d", acc, len(steps))
+	}
+}

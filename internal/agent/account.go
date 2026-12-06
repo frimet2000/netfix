@@ -228,6 +228,73 @@ func (a *Agent) setupLocked(ctx context.Context) error {
 	return nil
 }
 
+// RepairAccount is the sharing-account step of a repair run: the first
+// repair creates the account on every NetFix computer (pairing the channel
+// first, as SetupAccount does); later repairs re-apply it here and on the
+// target, in case a Windows update removed the user or its share grants.
+// ok reports whether the target now has the current account.
+func (a *Agent) RepairAccount(ctx context.Context, targetIP string, reached bool) (ok bool, detail i18n.Text) {
+	a.acct.mu.Lock()
+	err := a.repairAccountLocked(ctx, targetIP, reached)
+	if err != nil {
+		a.acct.lastErr = i18n.Raw(err.Error())
+		a.Lg.Warn("account", "sharing account during repair: %v", err)
+	} else {
+		a.acct.lastErr = i18n.Text{}
+	}
+	a.acct.mu.Unlock()
+	a.syncCredentials()
+
+	fp := a.shareFP()
+	switch {
+	case err != nil:
+		return false, i18n.Raw(err.Error())
+	case fp != "" && a.acct.fpOf(targetIP) == fp:
+		return true, i18n.T("Sharing account ready on both computers — folders open without a password",
+			"חשבון השיתוף מוכן בשני המחשבים — התיקיות נפתחות בלי סיסמה")
+	case !reached:
+		return false, i18n.T("Ready here; the other computer gets it once the NetFix channel is back",
+			"מוכן כאן; המחשב השני יקבל אותו כשערוץ התקשור יחזור")
+	default:
+		return false, i18n.T("Ready here; the other computer did not accept it (does it run an older NetFix?)",
+			"מוכן כאן; המחשב השני לא קיבל אותו (אולי מותקנת בו גרסה ישנה של NetFix?)")
+	}
+}
+
+func (a *Agent) repairAccountLocked(ctx context.Context, targetIP string, reached bool) error {
+	if a.Cfg.SharePassword == "" {
+		// First time: pair, create the password, apply here and on every peer.
+		return a.setupLocked(ctx)
+	}
+	if err := account.Ensure(ctx, a.Cfg.SharePassword, a.Lg); err != nil {
+		return err
+	}
+	a.acct.mu2.Lock()
+	a.acct.credsSig = ""
+	a.acct.mu2.Unlock()
+	if !reached {
+		return nil
+	}
+	if a.acct.fpOf(targetIP) != a.shareFP() {
+		// A computer installed after the account was made may still be
+		// unpaired; offering our key is refused harmlessly when it is not.
+		if err := a.pairPeer(ctx, targetIP, a.Cfg.Key); err == nil {
+			time.Sleep(1500 * time.Millisecond) // the peer switches keys after replying
+		}
+	}
+	a.pushAccount(ctx, targetIP, a.machineName(targetIP))
+	return nil
+}
+
+func (a *Agent) machineName(ip string) string {
+	a.mu.RLock()
+	defer a.mu.RUnlock()
+	if m, ok := a.machines[ip]; ok && m.Name != "" {
+		return m.Name
+	}
+	return ip
+}
+
 // RemoveAccount deletes the sharing account everywhere (pairing stays).
 func (a *Agent) RemoveAccount(ctx context.Context) AccountStatus {
 	a.acct.mu.Lock()

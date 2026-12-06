@@ -2,7 +2,7 @@
 
 // End-to-end test: builds netfix.exe, starts two agents on loopback aliases
 // (127.0.0.1 / 127.0.0.2) in -dry-run mode with a shared encryption key, and
-// drives the full 9-step connect pipeline from A to B through the HTTP API.
+// drives the full connect pipeline from A to B through the HTTP API.
 // Nothing on the machine is modified (fixes are plan-only).
 //
 //	go test -tags e2e -v -timeout 10m ./e2e
@@ -172,7 +172,7 @@ func TestTwoAgentsConnect(t *testing.T) {
 	for _, st := range s.Pipeline.Steps {
 		steps[st.Key] = st.Status
 	}
-	for _, k := range []string{"local-diag", "reach", "remote-diag", "fix-local", "fix-remote", "hosts"} {
+	for _, k := range []string{"local-diag", "reach", "remote-diag", "fix-local", "fix-remote", "hosts", "account"} {
 		if steps[k] != "done" {
 			t.Errorf("step %s = %q, want done", k, steps[k])
 		}
